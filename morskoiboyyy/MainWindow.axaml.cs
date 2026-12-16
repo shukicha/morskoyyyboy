@@ -1,23 +1,32 @@
 using System.Diagnostics;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
 using SeaBattle.Shared;
 
 namespace SeaBattle.Client;
 
-internal sealed class MainForm : Form
+/// <summary>
+/// Главное окно клиента на Avalonia (Linux / Windows).
+/// Экраны: Menu → Lobby → Placement → Battle → Result.
+/// </summary>
+public partial class MainWindow : Window
 {
     private enum Screen { Menu, Lobby, Placement, Battle, Result }
 
-    private readonly Panel content = new() { Dock = DockStyle.Fill };
-    private readonly Label contextLabel = Caption("", 10, Palette.Muted);
-    private readonly Label notice = Caption("", 11, Palette.Muted);
+    private readonly Panel content = new() { [DockPanel.DockProperty] = Dock.Top };
+    private readonly TextBlock contextLabel = Caption("", 14, Palette.Muted);
+    private readonly TextBlock notice = Caption("", 14, Palette.Muted);
     private readonly Button leave = ButtonFor("В меню");
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 100 };
+    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly List<ShipPlacement> fleet = new();
     private readonly Dictionary<int, BoardControl> battleBoards = new();
-    private readonly Dictionary<int, Label> battleLabels = new();
+    private readonly Dictionary<int, TextBlock> battleLabels = new();
     private const int RequestTimeoutSeconds = 8;
 
     private Screen? screen;
@@ -40,74 +49,80 @@ internal sealed class MainForm : Form
     private TextBox codeInput = null!;
     private Button createButton = null!;
     private Button joinButton = null!;
-    private Label lobbyCode = null!;
-    private Label[] lobbyPlayers = [];
+    private TextBlock lobbyCode = null!;
+    private TextBlock[] lobbyPlayers = [];
     private BoardControl placementBoard = null!;
     private Button[] lengthButtons = [];
     private Button rotate = null!;
     private Button auto = null!;
     private Button clear = null!;
     private Button ready = null!;
-    private Label placementStatus = null!;
-    private Label turnLabel = null!;
-    private Label timeLabel = null!;
-    private Label resultTitle = null!;
-    private Label resultDetail = null!;
+    private TextBlock placementStatus = null!;
+    private TextBlock turnLabel = null!;
+    private TextBlock timeLabel = null!;
+    private TextBlock resultTitle = null!;
+    private TextBlock resultDetail = null!;
 
-    public MainForm()
+    public MainWindow()
     {
-        Text = "Морской бой";
-        Font = new Font("Segoe UI", 10);
-        StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(1160, 730);
-        MinimumSize = new Size(990, 645);
-        BackColor = Palette.Background;
-        ForeColor = Palette.Text;
+        InitializeComponent();
+        FontFamily = new FontFamily("Inter");
 
-        var root = Grid(1, 3, 74, 0, 51);
-        root.Padding = new Padding(24, 10, 24, 8);
-        root.Controls.Add(CreateHeader(), 0, 0);
-        root.Controls.Add(content, 0, 1);
-        notice.Padding = new Padding(2, 0, 0, 0);
-        notice.AccessibleName = "События игры";
-        root.Controls.Add(notice, 0, 2);
-        Controls.Add(root);
+        var header = BuildHeader();
+        DockPanel.SetDock(header, Dock.Top);
+        DockPanel.SetDock(notice, Dock.Bottom);
+        notice.Margin = new Thickness(24, 0, 24, 12);
+        notice.TextWrapping = TextWrapping.Wrap;
 
-        KeyPreview = true;
-        KeyDown += (_, e) =>
-        {
-            if (e.KeyCode == Keys.R && screen == Screen.Placement && CanPlaceShips)
-            {
-                RotateShip();
-                e.Handled = true;
-            }
-        };
+        var root = new DockPanel { Margin = new Thickness(0) };
+        root.Children.Add(header);
+        root.Children.Add(notice);
+        content.Margin = new Thickness(24, 8, 24, 8);
+        root.Children.Add(content);
+        Content = root;
+
+        KeyDown += OnWindowKeyDown;
         timer.Tick += (_, _) => Tick();
+        Closed += (_, _) =>
+        {
+            timer.Stop();
+            GameConnection? current = connection;
+            connection = null;
+            current?.Dispose();
+        };
+
         SetScreen(Screen.Menu);
         timer.Start();
     }
 
-    protected override void OnFormClosed(FormClosedEventArgs e)
+    private Control BuildHeader()
     {
-        timer.Dispose();
-        GameConnection? current = connection;
-        connection = null;
-        current?.Dispose();
-        base.OnFormClosed(e);
+        leave.Click += (_, _) => ReturnToMenu("");
+        leave.Width = 140;
+        leave.HorizontalAlignment = HorizontalAlignment.Right;
+
+        var titles = new StackPanel { Spacing = 2 };
+        titles.Children.Add(Caption("Морской бой", 28, bold: true));
+        titles.Children.Add(contextLabel);
+
+        var header = new Grid
+        {
+            Margin = new Thickness(24, 12, 24, 4),
+            ColumnDefinitions = new ColumnDefinitions("*, Auto")
+        };
+        header.Children.Add(titles);
+        Grid.SetColumn(leave, 1);
+        header.Children.Add(leave);
+        return header;
     }
 
-    private Control CreateHeader()
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
-        var header = Grid(2, 2, 42, 23);
-        header.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 100);
-        header.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, 164);
-        header.Controls.Add(Caption("Морской бой", 24, bold: true), 0, 0);
-        header.Controls.Add(contextLabel, 0, 1);
-        leave.Click += (_, _) => ReturnToMenu("");
-        leave.Margin = new Padding(0, 11, 0, 11);
-        header.Controls.Add(leave, 1, 0);
-        header.SetRowSpan(leave, 2);
-        return header;
+        if (e.Key == Key.R && screen == Screen.Placement && CanPlaceShips)
+        {
+            RotateShip();
+            e.Handled = true;
+        }
     }
 
     private void SetScreen(Screen next)
@@ -115,11 +130,9 @@ internal sealed class MainForm : Form
         if (screen == next)
             return;
 
-        content.SuspendLayout();
-        while (content.Controls.Count > 0)
-            content.Controls[0].Dispose();
+        content.Children.Clear();
         screen = next;
-        leave.Visible = next != Screen.Menu;
+        leave.IsVisible = next != Screen.Menu;
         Control page = next switch
         {
             Screen.Menu => BuildMenu(),
@@ -128,120 +141,107 @@ internal sealed class MainForm : Form
             Screen.Battle => BuildBattle(),
             _ => BuildResult()
         };
-        page.Dock = DockStyle.Fill;
-        content.Controls.Add(page);
-        content.ResumeLayout();
+        content.Children.Add(page);
     }
 
     private Control BuildMenu()
     {
-        contextLabel.Text = "Сетевая игра для троих";
-        var card = Grid(2, 8, 52, 25, 46, 25, 46, 25, 46, 56);
-        card.BackColor = Palette.Panel;
-        card.Padding = new Padding(24, 15, 24, 19);
-        card.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 68);
-        card.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 32);
-        Span(card, Caption("Подключение", 20, bold: true), 0);
-
+        contextLabel.Text = "Сетевая игра для двоих · Linux / Windows";
         nameInput = Input(playerName, "Имя игрока", 16);
         hostInput = Input(hostName, "Адрес сервера", 253);
         portInput = Input(portText, "Порт", 5);
         codeInput = Input(roomCode, "Код лобби", 6);
-        codeInput.CharacterCasing = CharacterCasing.Upper;
-        Span(card, Caption("Имя игрока", 10, Palette.Muted), 1);
-        Span(card, nameInput, 2);
-        card.Controls.Add(Caption("Адрес сервера", 10, Palette.Muted), 0, 3);
-        card.Controls.Add(Caption("Порт", 10, Palette.Muted), 1, 3);
-        card.Controls.Add(hostInput, 0, 4);
-        card.Controls.Add(portInput, 1, 4);
-        Span(card, Caption("Код лобби для подключения", 10, Palette.Muted), 5);
-        Span(card, codeInput, 6);
+        codeInput.Text = codeInput.Text?.ToUpperInvariant();
 
-        var actions = Grid(2, 1, 0);
         createButton = ButtonFor("Создать лобби", primary: true);
         joinButton = ButtonFor("Подключиться");
         createButton.Click += async (_, _) => await ConnectAsync(ClientAction.Create);
         joinButton.Click += async (_, _) => await ConnectAsync(ClientAction.Join);
-        actions.Controls.Add(createButton, 0, 0);
-        actions.Controls.Add(joinButton, 1, 0);
-        Span(card, actions, 7);
+
+        var hostRow = new Grid { ColumnDefinitions = new ColumnDefinitions("2*, 12, *") };
+        hostRow.Children.Add(Labeled("Адрес сервера", hostInput));
+        var portBlock = Labeled("Порт", portInput);
+        Grid.SetColumn(portBlock, 2);
+        hostRow.Children.Add(portBlock);
+
+        var actions = new Grid { ColumnDefinitions = new ColumnDefinitions("*, 10, *"), Margin = new Thickness(0, 8, 0, 0) };
+        actions.Children.Add(createButton);
+        Grid.SetColumn(joinButton, 2);
+        actions.Children.Add(joinButton);
+
+        var card = Card(560);
+        AddToCard(card, Caption("Подключение", 22, bold: true));
+        AddToCard(card, Labeled("Имя игрока", nameInput));
+        AddToCard(card, hostRow);
+        AddToCard(card, Labeled("Код лобби для подключения", codeInput));
+        AddToCard(card, actions);
         UpdateMenu();
-        return Center(card, 560, 355);
+        return Center(card);
     }
 
     private Control BuildLobby()
     {
-        var card = Grid(2, 5, 65, 36, 47, 47, 47);
-        card.Padding = new Padding(24, 17, 24, 13);
-        card.BackColor = Palette.Panel;
-        card.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 66);
-        card.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 34);
-        lobbyCode = Caption("", 22, Palette.Accent, bold: true);
+        lobbyCode = Caption("", 26, Palette.Accent, bold: true);
         var copy = ButtonFor("Копировать код");
-        copy.Margin = new Padding(3, 12, 3, 12);
-        copy.Click += (_, _) =>
+        copy.Click += async (_, _) =>
         {
             if (view is null)
                 return;
-            try
+            var clipboard = Clipboard;
+            if (clipboard is null)
             {
-                Clipboard.SetText(view.Code);
-                Report("Код скопирован.");
+                Report("Скопируйте код вручную.", error: true);
+                return;
             }
-            catch (ExternalException)
-            {
-                Report("Буфер обмена занят. Код можно переписать вручную.", error: true);
-            }
+            await clipboard.SetTextAsync(view.Code);
+            Report("Код скопирован.");
         };
-        card.Controls.Add(lobbyCode, 0, 0);
-        card.Controls.Add(copy, 1, 0);
-        Span(card, Caption("Расстановка начнётся, когда подключатся трое.", 10, Palette.Muted), 1);
-        lobbyPlayers = Enumerable.Range(0, WireProtocol.PlayerCount).Select(_ => Caption("", 12)).ToArray();
-        for (int i = 0; i < lobbyPlayers.Length; i++)
+
+        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*, Auto") };
+        top.Children.Add(lobbyCode);
+        Grid.SetColumn(copy, 1);
+        top.Children.Add(copy);
+
+        lobbyPlayers = Enumerable.Range(0, WireProtocol.PlayerCount)
+            .Select(_ => Caption("", 15)).ToArray();
+
+        var card = Card(550);
+        AddToCard(card, top);
+        AddToCard(card, Caption("Расстановка начнётся, когда подключатся двое.", 13, Palette.Muted));
+        foreach (TextBlock slot in lobbyPlayers)
         {
-            lobbyPlayers[i].BackColor = Palette.Water;
-            lobbyPlayers[i].Padding = new Padding(12, 0, 8, 0);
-            lobbyPlayers[i].Margin = new Padding(0, 4, 0, 4);
-            Span(card, lobbyPlayers[i], i + 2);
+            slot.Background = Palette.Brush(Palette.Water);
+            slot.Padding = new Thickness(12, 10, 12, 10);
+            slot.Margin = new Thickness(0, 4, 0, 4);
+            AddToCard(card, slot);
         }
-        return Center(card, 550, 274);
+        return Center(card);
     }
 
     private Control BuildPlacement()
     {
-        var page = Grid(2, 1, 0);
-        page.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 63);
-        page.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 37);
-        placementBoard = new BoardControl("Своё поле для расстановки");
+        placementBoard = new BoardControl();
         placementBoard.CellClicked += EditFleet;
-        page.Controls.Add(BoardCard(Caption("Ваше поле", 17, bold: true), placementBoard), 0, 0);
 
-        var side = Grid(1, 9, 44, 37, 46, 48, 47, 47, 56, 0, 56);
-        side.BackColor = Palette.Panel;
-        side.Padding = new Padding(18, 12, 18, 10);
-        side.Margin = new Padding(8, 3, 0, 3);
-        side.Controls.Add(Caption("Расстановка флота", 17, bold: true), 0, 0);
-        placementStatus = Caption("", 10, Palette.Muted);
-        side.Controls.Add(placementStatus, 0, 1);
-        var sizes = Grid(4, 1, 0);
+        placementStatus = Caption("", 13, Palette.Muted);
         lengthButtons = new Button[4];
-        for (int i = 0; i < lengthButtons.Length; i++)
+        var sizes = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6,*,6,*,6,*") };
+        for (int i = 0; i < 4; i++)
         {
             int choice = i + 1;
             var button = ButtonFor("");
-            button.AccessibleName = $"Корабль на {choice} клетки";
             button.Click += (_, _) =>
             {
                 length = choice;
                 UpdatePlacement();
             };
             lengthButtons[i] = button;
-            sizes.Controls.Add(button, i, 0);
+            Grid.SetColumn(button, i * 2);
+            sizes.Children.Add(button);
         }
-        side.Controls.Add(sizes, 0, 2);
+
         rotate = ButtonFor("");
         rotate.Click += (_, _) => RotateShip();
-        side.Controls.Add(rotate, 0, 3);
         auto = ButtonFor("Расставить автоматически");
         auto.Click += (_, _) =>
         {
@@ -250,7 +250,6 @@ internal sealed class MainForm : Form
             Report("");
             UpdatePlacement();
         };
-        side.Controls.Add(auto, 0, 4);
         clear = ButtonFor("Очистить поле");
         clear.Click += (_, _) =>
         {
@@ -258,12 +257,42 @@ internal sealed class MainForm : Form
             Report("");
             UpdatePlacement();
         };
-        side.Controls.Add(clear, 0, 5);
-        side.Controls.Add(Caption("Щёлкните слева, чтобы поставить корабль,\nсправа — чтобы убрать. Корабли не соприкасаются.", 10, Palette.Muted), 0, 6);
         ready = ButtonFor("Подтвердить расстановку", primary: true);
-        ready.Click += async (_, _) => await SendAsync(new ClientCommand(ClientAction.Ready, NextRequest(), Ships: fleet.ToArray()));
-        side.Controls.Add(ready, 0, 8);
-        page.Controls.Add(side, 1, 0);
+        ready.Click += async (_, _) =>
+            await SendAsync(new ClientCommand(ClientAction.Ready, NextRequest(), Ships: fleet.ToArray()));
+
+        var side = new StackPanel
+        {
+            Spacing = 8,
+            Width = 320,
+            Background = Palette.Brush(Palette.Panel),
+            Margin = new Thickness(8, 0, 0, 0)
+        };
+        side.Children.Add(Caption("Расстановка флота", 18, bold: true));
+        side.Children.Add(placementStatus);
+        side.Children.Add(sizes);
+        side.Children.Add(rotate);
+        side.Children.Add(auto);
+        side.Children.Add(clear);
+        side.Children.Add(Caption("ЛКМ — поставить, ПКМ (или Ctrl+ЛКМ) — убрать.\nКорабли не соприкасаются.", 12, Palette.Muted));
+        side.Children.Add(ready);
+        var sideBox = new Border
+        {
+            Child = side,
+            Padding = new Thickness(16),
+            Background = Palette.Brush(Palette.Panel),
+            Margin = new Thickness(8, 0, 0, 0),
+            Width = 352
+        };
+        side.Width = double.NaN;
+        side.Background = null;
+        side.Margin = new Thickness(0);
+
+        var page = new Grid { ColumnDefinitions = new ColumnDefinitions("*, Auto") };
+        var boardCard = BoardCard(Caption("Ваше поле", 18, bold: true), placementBoard);
+        page.Children.Add(boardCard);
+        Grid.SetColumn(sideBox, 1);
+        page.Children.Add(sideBox);
         return page;
     }
 
@@ -271,57 +300,75 @@ internal sealed class MainForm : Form
     {
         battleBoards.Clear();
         battleLabels.Clear();
-        var page = Grid(1, 3, 61, 0, 44);
-        var turn = Grid(2, 1, 0);
-        turn.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 100);
-        turn.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, 100);
-        turn.BackColor = Palette.Panel;
-        turn.Margin = new Padding(0, 2, 0, 7);
-        turn.Padding = new Padding(14, 0, 14, 0);
-        turnLabel = Caption("", 16, bold: true);
-        timeLabel = Caption("", 22, Palette.Accent, bold: true);
-        timeLabel.TextAlign = ContentAlignment.MiddleRight;
-        turn.Controls.Add(turnLabel, 0, 0);
-        turn.Controls.Add(timeLabel, 1, 0);
-        page.Controls.Add(turn, 0, 0);
 
-        var boards = Grid(WireProtocol.PlayerCount, 1, 0);
+        turnLabel = Caption("", 18, bold: true);
+        timeLabel = Caption("", 24, Palette.Accent, bold: true);
+        timeLabel.HorizontalAlignment = HorizontalAlignment.Right;
+
+        var turnInner = new Grid { ColumnDefinitions = new ColumnDefinitions("*, Auto") };
+        turnInner.Children.Add(turnLabel);
+        Grid.SetColumn(timeLabel, 1);
+        turnInner.Children.Add(timeLabel);
+        var turn = new Border
+        {
+            Child = turnInner,
+            Background = Palette.Brush(Palette.Panel),
+            Margin = new Thickness(0, 0, 0, 8),
+            Padding = new Thickness(14, 10, 14, 10)
+        };
+
+        var boardCols = string.Join(",8,", Enumerable.Repeat("*", WireProtocol.PlayerCount));
+        var boards = new Grid { ColumnDefinitions = ColumnDefinitions.Parse(boardCols) };
         int index = 0;
-        foreach (PlayerView player in view!.Players.OrderBy(player => player.Id != view.SelfId))
+        foreach (PlayerView player in view!.Players.OrderBy(p => p.Id != view.SelfId))
         {
             bool own = player.Id == view.SelfId;
-            var board = new BoardControl(own ? "Ваше поле" : $"Поле игрока {player.Name}");
+            var board = new BoardControl();
             if (!own)
-                board.CellClicked += (x, y, button) => Shoot(player.Id, x, y, button);
-            var heading = Caption("", 12, bold: true);
-            battleBoards.Add(player.Id, board);
-            battleLabels.Add(player.Id, heading);
-            boards.Controls.Add(BoardCard(heading, board), index++, 0);
+                board.CellClicked += (x, y, right) => Shoot(player.Id, x, y, right);
+            var heading = Caption("", 14, bold: true);
+            battleBoards[player.Id] = board;
+            battleLabels[player.Id] = heading;
+            var card = BoardCard(heading, board);
+            Grid.SetColumn(card, index * 2);
+            boards.Children.Add(card);
+            index++;
         }
-        page.Controls.Add(boards, 0, 1);
 
-        var legend = Grid(4, 1, 0);
-        legend.Controls.Add(Caption("■  Корабль", 11, Palette.Ship), 0, 0);
-        legend.Controls.Add(Caption("●  Промах", 11, Palette.Muted), 1, 0);
-        legend.Controls.Add(Caption("×  Попадание", 11, Palette.Hit), 2, 0);
-        legend.Controls.Add(Caption("×  Потоплен", 11, Palette.Sunk), 3, 0);
-        page.Controls.Add(legend, 0, 2);
+        var legend = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*,*"), Margin = new Thickness(0, 8, 0, 0) };
+        legend.Children.Add(Caption("■  Корабль", 13, Palette.Ship));
+        var miss = Caption("●  Промах", 13, Palette.Muted);
+        Grid.SetColumn(miss, 1);
+        legend.Children.Add(miss);
+        var hit = Caption("×  Попадание", 13, Palette.Hit);
+        Grid.SetColumn(hit, 2);
+        legend.Children.Add(hit);
+        var sunk = Caption("×  Потоплен", 13, Palette.Sunk);
+        Grid.SetColumn(sunk, 3);
+        legend.Children.Add(sunk);
+
+        var page = new DockPanel();
+        DockPanel.SetDock(turn, Dock.Top);
+        DockPanel.SetDock(legend, Dock.Bottom);
+        page.Children.Add(turn);
+        page.Children.Add(legend);
+        page.Children.Add(boards);
         return page;
     }
 
     private Control BuildResult()
     {
-        var card = Grid(1, 3, 81, 69, 58);
-        card.Padding = new Padding(26, 16, 26, 16);
-        card.BackColor = Palette.Panel;
-        resultTitle = Caption("", 30, Palette.Accent, bold: true);
-        resultDetail = Caption("", 12, Palette.Muted);
+        resultTitle = Caption("", 34, Palette.Accent, bold: true);
+        resultDetail = Caption("", 14, Palette.Muted);
+        resultDetail.TextWrapping = TextWrapping.Wrap;
         var back = ButtonFor("Вернуться в меню", primary: true);
         back.Click += (_, _) => ReturnToMenu("");
-        card.Controls.Add(resultTitle, 0, 0);
-        card.Controls.Add(resultDetail, 0, 1);
-        card.Controls.Add(back, 0, 2);
-        return Center(card, 530, 240);
+
+        var card = Card(530);
+        AddToCard(card, resultTitle);
+        AddToCard(card, resultDetail);
+        AddToCard(card, back);
+        return Center(card);
     }
 
     private async Task ConnectAsync(ClientAction action)
@@ -329,10 +376,10 @@ internal sealed class MainForm : Form
         if (connection is not null)
             return;
 
-        playerName = nameInput.Text.Trim();
-        hostName = hostInput.Text.Trim();
-        portText = portInput.Text.Trim();
-        roomCode = codeInput.Text.Trim();
+        playerName = nameInput.Text?.Trim() ?? "";
+        hostName = hostInput.Text?.Trim() ?? "";
+        portText = portInput.Text?.Trim() ?? "";
+        roomCode = (codeInput.Text?.Trim() ?? "").ToUpperInvariant();
         if (playerName.Length == 0 || hostName.Length == 0 ||
             !int.TryParse(portText, out int port) || port is < 1 or > 65535)
         {
@@ -356,7 +403,8 @@ internal sealed class MainForm : Form
                 return;
             await SendAsync(new ClientCommand(action, NextRequest(), Name: playerName, Code: roomCode));
             if (connection == current)
-                await current.WatchAsync(message => Receive(current, message));
+                await current.WatchAsync(message =>
+                    Dispatcher.UIThread.Post(() => Receive(current, message)));
         }
         catch (Exception error) when (GameConnection.IsConnectionError(error) || error is ArgumentException)
         {
@@ -436,8 +484,8 @@ internal sealed class MainForm : Form
     private void UpdateMenu()
     {
         bool available = connection is null;
-        nameInput.Enabled = hostInput.Enabled = portInput.Enabled = codeInput.Enabled = available;
-        createButton.Enabled = joinButton.Enabled = available;
+        nameInput.IsEnabled = hostInput.IsEnabled = portInput.IsEnabled = codeInput.IsEnabled = available;
+        createButton.IsEnabled = joinButton.IsEnabled = available;
     }
 
     private void UpdateLobby()
@@ -448,12 +496,12 @@ internal sealed class MainForm : Form
             if (i >= view.Players.Length)
             {
                 lobbyPlayers[i].Text = "Свободное место";
-                lobbyPlayers[i].ForeColor = Palette.Muted;
+                lobbyPlayers[i].Foreground = Palette.Brush(Palette.Muted);
                 continue;
             }
             PlayerView player = view.Players[i];
             lobbyPlayers[i].Text = player.Id == view.SelfId ? $"{player.Name}  ·  Вы" : player.Name;
-            lobbyPlayers[i].ForeColor = Palette.Text;
+            lobbyPlayers[i].Foreground = Palette.Brush(Palette.Text);
         }
     }
 
@@ -469,28 +517,29 @@ internal sealed class MainForm : Form
         placementStatus.Text = Self.Ready
             ? $"Готовы {view!.Players.Count(player => player.Ready)} из {WireProtocol.PlayerCount}. Ожидаем остальных."
             : $"На поле {fleet.Count} из {FleetRules.Lengths.Count} кораблей";
+
         for (int i = 0; i < lengthButtons.Length; i++)
         {
             int size = i + 1;
             int available = AvailableLength(size);
-            lengthButtons[i].Text = $"{size} × {available}";
-            lengthButtons[i].Enabled = editable && available > 0;
-            lengthButtons[i].BackColor = size == length && available > 0 ? Palette.Accent : Palette.Water;
-            lengthButtons[i].ForeColor = size == length && available > 0 ? Palette.Background : Palette.Text;
+            lengthButtons[i].Content = $"{size} × {available}";
+            lengthButtons[i].IsEnabled = editable && available > 0;
+            lengthButtons[i].Background = Palette.Brush(size == length && available > 0 ? Palette.Accent : Palette.Water);
+            lengthButtons[i].Foreground = Palette.Brush(size == length && available > 0 ? Palette.Background : Palette.Text);
         }
-        rotate.Text = vertical ? "Вертикально  ·  R" : "Горизонтально  ·  R";
-        rotate.Enabled = editable && fleet.Count < FleetRules.Lengths.Count;
-        auto.Enabled = editable;
-        clear.Enabled = editable && fleet.Count > 0;
-        ready.Enabled = editable && fleet.Count == FleetRules.Lengths.Count;
-        ready.Text = Self.Ready ? "Расстановка подтверждена" : "Подтвердить расстановку";
+        rotate.Content = vertical ? "Вертикально  ·  R" : "Горизонтально  ·  R";
+        rotate.IsEnabled = editable && fleet.Count < FleetRules.Lengths.Count;
+        auto.IsEnabled = editable;
+        clear.IsEnabled = editable && fleet.Count > 0;
+        ready.IsEnabled = editable && fleet.Count == FleetRules.Lengths.Count;
+        ready.Content = Self.Ready ? "Расстановка подтверждена" : "Подтвердить расстановку";
 
         var cells = new CellMark[FleetRules.Size * FleetRules.Size];
         foreach (var (x, y) in fleet.SelectMany(ship => ship.Cells()))
             cells[FleetRules.Index(x, y)] = CellMark.Ship;
         placementBoard.Board = cells;
         placementBoard.PlacementPreview = editable ? PreviewPlacement : null;
-        placementBoard.Invalidate();
+        placementBoard.InvalidateVisual();
     }
 
     private (ShipPlacement Ship, bool Valid)? PreviewPlacement(int x, int y)
@@ -501,17 +550,16 @@ internal sealed class MainForm : Form
         return (ship, FleetRules.CanPlace(ship, fleet));
     }
 
-    private void EditFleet(int x, int y, MouseButtons button)
+    private void EditFleet(int x, int y, bool right)
     {
         if (!CanPlaceShips)
             return;
-        if (button == MouseButtons.Right)
+        if (right)
         {
-            int removed = fleet.RemoveAll(ship => ship.Cells().Contains((x, y)));
-            if (removed == 0)
+            if (fleet.RemoveAll(ship => ship.Cells().Contains((x, y))) == 0)
                 return;
         }
-        else if (button == MouseButtons.Left && PreviewPlacement(x, y) is { } preview)
+        else if (PreviewPlacement(x, y) is { } preview)
         {
             if (!preview.Valid)
             {
@@ -524,6 +572,7 @@ internal sealed class MainForm : Form
         {
             return;
         }
+
         if (AvailableLength(length) == 0)
             length = FleetRules.Lengths.FirstOrDefault(size => AvailableLength(size) > 0, 4);
         Report("");
@@ -554,7 +603,7 @@ internal sealed class MainForm : Form
                 player.RemainingShips == 0 ? "выбыл" : $"корабли: {player.RemainingShips}";
             battleLabels[player.Id].Text = $"{(player.Id == state.SelfId ? "Ваше поле" : player.Name)}  ·  {status}";
             battleBoards[player.Id].Board = player.Board;
-            battleBoards[player.Id].Invalidate();
+            battleBoards[player.Id].InvalidateVisual();
         }
         UpdateClock();
     }
@@ -566,9 +615,9 @@ internal sealed class MainForm : Form
         view.ActiveId == view.SelfId && target.Id != view.SelfId && target.Connected &&
         target.RemainingShips > 0 && pending == 0 && seconds > 0;
 
-    private async void Shoot(int targetId, int x, int y, MouseButtons button)
+    private async void Shoot(int targetId, int x, int y, bool right)
     {
-        if (button != MouseButtons.Left || view?.Players.FirstOrDefault(player => player.Id == targetId) is not { } target ||
+        if (right || view?.Players.FirstOrDefault(player => player.Id == targetId) is not { } target ||
             !CanShoot(target, RemainingSeconds) || target.Board[FleetRules.Index(x, y)] != CellMark.Unknown)
             return;
         await SendAsync(new ClientCommand(ClientAction.Shoot, NextRequest(), TargetId: targetId, X: x, Y: y));
@@ -578,7 +627,7 @@ internal sealed class MainForm : Form
     {
         int seconds = RemainingSeconds;
         timeLabel.Text = $"00:{seconds:00}";
-        timeLabel.ForeColor = seconds <= 5 ? Palette.Hit : Palette.Accent;
+        timeLabel.Foreground = Palette.Brush(seconds <= 5 ? Palette.Hit : Palette.Accent);
         foreach (PlayerView player in view!.Players)
         {
             BoardControl board = battleBoards[player.Id];
@@ -586,7 +635,7 @@ internal sealed class MainForm : Form
             if (board.CanShoot == canShoot)
                 continue;
             board.CanShoot = canShoot;
-            board.Invalidate();
+            board.InvalidateVisual();
         }
     }
 
@@ -596,7 +645,7 @@ internal sealed class MainForm : Form
         bool won = state.WinnerId == state.SelfId;
         PlayerView? winner = state.Players.FirstOrDefault(player => player.Id == state.WinnerId);
         resultTitle.Text = won ? "Победа" : state.Phase == MatchPhase.Finished && winner is null ? "Ничья" : "Поражение";
-        resultTitle.ForeColor = won ? Palette.Accent : Palette.Text;
+        resultTitle.Foreground = Palette.Brush(won ? Palette.Accent : Palette.Text);
         string message = won ? "Вы остались в бою последним." : winner is not null
             ? $"Победил игрок {winner.Name}."
             : state.Phase == MatchPhase.Finished ? "Партия завершена." : "Ваш флот потоплен.";
@@ -632,87 +681,100 @@ internal sealed class MainForm : Form
     private void Report(string message, bool error = false)
     {
         notice.Text = message;
-        notice.ForeColor = error ? Palette.Sunk : Palette.Muted;
+        notice.Foreground = Palette.Brush(error ? Palette.Sunk : Palette.Muted);
     }
 
     private static string ConnectionMessage(Exception error) => error switch
     {
         OperationCanceledException => "Сервер не ответил вовремя. Проверьте подключение.",
-        SocketException { SocketErrorCode: SocketError.ConnectionRefused } => "Подключение отклонено. Проверьте, запущен ли сервер на указанном порту.",
+        SocketException { SocketErrorCode: SocketError.ConnectionRefused } =>
+            "Подключение отклонено. Проверьте, запущен ли сервер на указанном порту.",
         SocketException { SocketErrorCode: SocketError.HostNotFound } => "Адрес сервера не найден.",
         JsonException => "Сервер прислал сообщение в неизвестном формате.",
         ArgumentException => "Проверьте адрес сервера и порт.",
         _ => "Связь с сервером потеряна. Можно подключиться снова из меню."
     };
 
-    private static TableLayoutPanel Grid(int columns, int rows, params int[] heights)
+    private static Border Card(double width)
     {
-        var table = new TableLayoutPanel
+        var stack = new StackPanel { Spacing = 10 };
+        return new Border
         {
-            Dock = DockStyle.Fill, ColumnCount = columns, RowCount = rows,
-            Margin = Padding.Empty, Padding = Padding.Empty
+            Width = width,
+            Background = Palette.Brush(Palette.Panel),
+            Padding = new Thickness(24, 18, 24, 18),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = stack,
+            Tag = stack
         };
-        for (int i = 0; i < columns; i++)
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / columns));
-        for (int i = 0; i < rows; i++)
-            table.RowStyles.Add(heights[i] == 0
-                ? new RowStyle(SizeType.Percent, 100)
-                : new RowStyle(SizeType.Absolute, heights[i]));
-        return table;
     }
 
-    private static Control Center(Control card, int width, int height)
+    private static void AddToCard(Border card, Control child) =>
+        ((StackPanel)card.Tag!).Children.Add(child);
+
+    private static Control Center(Control card) => new Panel
     {
-        var center = Grid(3, 3, 0, height, 0);
-        center.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 50);
-        center.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, width);
-        center.ColumnStyles[2] = new ColumnStyle(SizeType.Percent, 50);
-        center.Controls.Add(card, 1, 1);
-        return center;
+        Children = { card }
+    };
+
+    private static Control BoardCard(TextBlock heading, BoardControl board)
+    {
+        board.HorizontalAlignment = HorizontalAlignment.Stretch;
+        board.VerticalAlignment = VerticalAlignment.Stretch;
+        var box = new DockPanel
+        {
+            Background = Palette.Brush(Palette.Panel),
+            Margin = new Thickness(3)
+        };
+        DockPanel.SetDock(heading, Dock.Top);
+        heading.Margin = new Thickness(10, 10, 10, 6);
+        board.Margin = new Thickness(10, 0, 10, 10);
+        box.Children.Add(heading);
+        box.Children.Add(board);
+        return box;
     }
 
-    private static Control BoardCard(Label heading, BoardControl board)
+    private static StackPanel Labeled(string title, Control input)
     {
-        var card = Grid(1, 2, 41, 0);
-        card.BackColor = Palette.Panel;
-        card.Padding = new Padding(9, 6, 9, 9);
-        card.Margin = new Padding(3);
-        card.Controls.Add(heading, 0, 0);
-        board.Dock = DockStyle.Fill;
-        card.Controls.Add(board, 0, 1);
-        return card;
+        var block = new StackPanel { Spacing = 4 };
+        block.Children.Add(Caption(title, 12, Palette.Muted));
+        block.Children.Add(input);
+        return block;
     }
 
-    private static void Span(TableLayoutPanel table, Control child, int row)
+    private static TextBlock Caption(string text, double size, Color? color = null, bool bold = false) => new()
     {
-        table.Controls.Add(child, 0, row);
-        table.SetColumnSpan(child, table.ColumnCount);
-    }
-
-    private static Label Caption(string text, int size, Color? color = null, bool bold = false) => new()
-    {
-        Text = text, Dock = DockStyle.Fill, Margin = Padding.Empty, AutoEllipsis = true,
-        TextAlign = ContentAlignment.MiddleLeft, ForeColor = color ?? Palette.Text,
-        Font = new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular)
+        Text = text,
+        FontSize = size,
+        FontWeight = bold ? FontWeight.Bold : FontWeight.Normal,
+        Foreground = Palette.Brush(color ?? Palette.Text),
+        VerticalAlignment = VerticalAlignment.Center
     };
 
     private static Button ButtonFor(string text, bool primary = false)
     {
         var button = new Button
         {
-            Text = text, Dock = DockStyle.Fill, Margin = new Padding(3, 5, 3, 5), FlatStyle = FlatStyle.Flat,
-            BackColor = primary ? Palette.Accent : Palette.Water,
-            ForeColor = primary ? Palette.Background : Palette.Text,
-            UseVisualStyleBackColor = false, Cursor = Cursors.Hand
+            Content = text,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Padding = new Thickness(12, 10, 12, 10),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Background = Palette.Brush(primary ? Palette.Accent : Palette.Water),
+            Foreground = Palette.Brush(primary ? Palette.Background : Palette.Text)
         };
-        button.FlatAppearance.BorderSize = 0;
         return button;
     }
 
-    private static TextBox Input(string text, string description, int maxLength) => new()
+    private static TextBox Input(string text, string watermark, int maxLength) => new()
     {
-        Text = text, AccessibleName = description, MaxLength = maxLength,
-        Dock = DockStyle.Top, Margin = new Padding(3, 3, 6, 5), BorderStyle = BorderStyle.FixedSingle,
-        BackColor = Palette.Water, ForeColor = Palette.Text, Font = new Font("Segoe UI", 12)
+        Text = text,
+        Watermark = watermark,
+        MaxLength = maxLength,
+        Padding = new Thickness(10, 8, 10, 8),
+        Background = Palette.Brush(Palette.Water),
+        Foreground = Palette.Brush(Palette.Text),
+        FontSize = 15
     };
 }

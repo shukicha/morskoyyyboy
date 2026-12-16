@@ -1,0 +1,10 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="SeaBattle.Client.MainWindow"
+        Title="Морской бой"
+        Width="1160" Height="730"
+        MinWidth="990" MinHeight="645"
+        Background="#0D1724"
+        Foreground="#E6F1F9">
+  <!-- Содержимое собирается в code-behind (как раньше в WinForms). -->
+</Window>

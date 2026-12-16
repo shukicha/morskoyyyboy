@@ -5,6 +5,10 @@ using SeaBattle.Shared;
 
 namespace SeaBattle.Client;
 
+/// <summary>
+/// Сетевой слой клиента: TCP, JSON-команды, heartbeat.
+/// Не зависит от UI — одинаково на Linux и Windows.
+/// </summary>
 internal sealed class GameConnection : IDisposable
 {
     private readonly TcpClient socket = new() { NoDelay = true };
@@ -82,7 +86,8 @@ internal sealed class GameConnection : IDisposable
     }
 
     public static bool IsConnectionError(Exception error) => error is IOException or SocketException
-        or ObjectDisposedException or InvalidOperationException or OperationCanceledException or JsonException;
+        or ObjectDisposedException or InvalidOperationException or OperationCanceledException or JsonException
+        or EndOfStreamException;
 
     public void Dispose() => socket.Dispose();
 }
